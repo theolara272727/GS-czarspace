@@ -114,6 +114,24 @@ class UwbProtocolTests(unittest.TestCase):
         self.assertEqual(packet['values']['Campo3'], 2)
         self.assertEqual(packet['measurements'], [])
 
+    def test_alias_code_uses_its_own_configured_schema(self):
+        modes = [{
+            'code': '0x32',
+            'codes': ['0xF4'],
+            'name': 'Repasse M3',
+            'dataTypes': ['De', 'Para', 'ICAO', 'Sequencia'],
+            'dataTypesByCode': {'0xF4': {'modeCode': '0xF4'}},
+        }, {
+            'code': '0xF4', 'schemaOnly': True,
+            'dataTypes': ['Origem', 'Remetente', 'Visitados', 'ICAO', 'Sequencia'],
+        }]
+        packet = uwb.parse_serial_line('346 0xF4 0 3 7 11256099 42', modes)
+        self.assertEqual(packet['modeCode'], '0xF4')
+        self.assertEqual(packet['values'], {
+            'Origem': 0, 'Remetente': 3, 'Visitados': 7,
+            'ICAO': 11256099, 'Sequencia': 42,
+        })
+
     def test_other_registered_modes_are_telemetry_without_uwb_measurements(self):
         packet = uwb.parse_serial_line('346 0x10 25', [{
             'code': '0x10', 'name': 'Outro modo', 'dataTypes': ['Temperatura'],

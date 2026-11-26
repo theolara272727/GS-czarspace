@@ -147,17 +147,17 @@ no painel Constelação 3D, não os pacotes brutos nem o log de decisões de man
 
 ### Repasse da missão 3
 
-O painel **Repasse M3**, disponível em ADD PANEL, recebe os avisos `0x32` com
-`De`, `Para`, `Visitados`, `ICAO` e `Sequencia`. Mostra uma rede 2D com setas
-direcionais, destaca o último salto e lista os avisos da mensagem selecionada.
-O seletor acompanha a última mensagem ou fixa uma combinação ICAO/sequência.
-O painel mantém até 200 avisos e pode reproduzir as amostras do REPLAY; ao iniciar
-outra reprodução ou retornar ao LIVE, o estado anterior é limpo.
+O modo `0x32` também aceita o código `0xF4`. Em `dataTypesByCode`, o alias pode
+referenciar outro modo (`{"modeCode":"0xF4"}`); esse modo de esquema mantém a lista
+`dataTypes` na ordem do pacote, com `schemaOnly: true`, sem criar outra aba. Os dois
+códigos são reproduzidos juntos, mantendo o `modeCode` original de cada amostra.
 
-Os nós são identificados pelos IDs recebidos. `Visitados` é mostrado como valor
-bruto, sem assumir uma codificação de máscara. A correlação ICAO/sequência não
-garante unicidade entre sessões. As setas representam avisos de repasse, não
-confirmações de entrega; eventos `0xF4` não são usados nesta primeira versão.
+O painel **Repasse M3**, disponível em ADD PANEL, recebe os avisos `0x32` com
+`De`, `Para`, `Visitados`, `ICAO` e `Sequencia`; o `0xF4` confirma a recepção na GS
+com `ICAO`, `Sequencia` e `Remetente`. A visualização sempre inclui a GS como nó
+iniciador, usa `Remetente → GS` como salto final somente quando chega uma confirmação
+correlacionada por ICAO/sequência, e pode reproduzir os dois códigos no REPLAY.
+`Visitados` permanece um valor bruto, sem assumir uma codificação de máscara.
 
 Testes sem hardware:
 

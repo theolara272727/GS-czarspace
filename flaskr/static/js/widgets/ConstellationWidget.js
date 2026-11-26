@@ -611,6 +611,16 @@ class ConstellationWidget extends BaseWidget {
     }
 
     // Recebe o evento 'manobra': satélite em CORRIGIR fica vermelho e ganha o resumo no tooltip.
+    clearData() {
+        super.clearData();
+        this.sats.forEach((sat) => {
+            sat.userData.alert = false;
+            sat.userData.missionInfo = '';
+            this.applyNodeColor(sat);
+        });
+        this.hud.innerHTML = 'Aguardando medidas UWB...';
+    }
+
     updateManeuver(payload) {
         const satelites = payload?.satelites;
         if (!satelites) return;

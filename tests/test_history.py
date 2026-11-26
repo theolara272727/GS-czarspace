@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,39 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(sample['d12'], 2)
         self.assertEqual(sample['serialSource'], {'target': 'uwb'})
         self.assertNotIn('V_bateria', sample)
+
+    def test_replays_maneuver_evaluations_without_serial_connection(self):
+        values = {
+            'dA1': 1.2, 'dA2': 1.5, 'dA3': 1.5,
+            'd12': 1.5, 'd13': 1.5, 'd23': 2.0,
+        }
+        for second in range(12):
+            timestamp = f'2026-11-18T12:00:{second:02d}Z'
+            self.save('uwb', timestamp, '0x31', values)
+
+        result = self.history('0x31')
+        self.assertTrue(result['maneuvers'])
+        self.assertEqual(result['maneuvers'][0]['fonte']['fonte'], 'historico')
+        self.assertEqual(result['maneuvers'][0]['timestamp'], '2026-11-18T12:00:05Z')
+
+    def test_mode_history_includes_configured_alias_codes(self):
+        Path(self.app.instance_path, 'config.json').write_text(json.dumps({
+            'modes': [{
+                'code': '0x32', 'codes': ['0xF4'], 'name': 'Repasse M3',
+                'dataTypes': ['De', 'Para'],
+                'dataTypesByCode': {'0xF4': {'modeCode': '0xF4'}},
+            }, {
+                'code': '0xF4', 'schemaOnly': True,
+                'dataTypes': ['Origem', 'Remetente', 'Visitados', 'ICAO', 'Sequencia'],
+            }],
+        }), encoding='utf-8')
+        self.save('main', '2026-11-18T12:00:01Z', '0x32', {'De': 1, 'Para': 2})
+        self.save('main', '2026-11-18T12:00:02Z', '0xF4', {'Remetente': 2, 'ICAO': 42})
+
+        result = self.history('0x32')
+        self.assertEqual([sample['modeCode'] for sample in result['samples']], ['0x32', '0xF4'])
+        availability = flaskr.query_telemetry_availability('0x32')
+        self.assertEqual(availability['days'], [{'date': '2026-11-18', 'count': 2}])
 
     def test_combines_files_in_chronological_order_and_filters_interval(self):
         self.save('main', '2026-11-18T12:00:03Z', '0x10', {'V_bateria': 8})

@@ -173,8 +173,72 @@ const aircraft = {
     widget.update({ ...aircraft, ICAO: 0x1000000 });
     assert.equal(Object.keys(widget.dadosDosVoos).length, 0);
     widget.update({ ...aircraft, Latitude: 0, Longitude: 0, Altitude: null, Velocidade: null });
+    assert.equal(Object.keys(widget.dadosDosVoos).length, 0);
+    widget.update({ ...aircraft, Latitude: 0, Longitude: -46, Altitude: null });
     assert.equal(widget.dadosDosVoos.E49763.lat, 0);
     assert.equal(widget.dadosDosVoos.E49763.altitude, null);
+    widget.update({ ...aircraft, Latitude: -23, Longitude: 0 });
+    assert.equal(widget.dadosDosVoos.E49763.lng, 0);
+}
+
+// (0, 0) não move o marcador nem entra no rastro de um voo existente.
+{
+    const { widget, flushTimers } = setup(aircraft);
+    widget.render(); flushTimers();
+    const previous = widget.dadosDosVoos.E49763;
+    const positions = JSON.stringify(widget.historicoPosicoes.E49763);
+    for (const zero of [0, '0']) {
+        widget.update({ values: { ...aircraft, Latitude: zero, Longitude: zero } });
+    }
+    assert.equal(widget.dadosDosVoos.E49763, previous);
+    assert.deepEqual(widget.marcadoresAtivos.E49763.position, [-23.55, -46.63]);
+    assert.equal(JSON.stringify(widget.historicoPosicoes.E49763), positions);
+    widget.update({ ...aircraft, Latitude: -23.56 });
+    assert.deepEqual(widget.marcadoresAtivos.E49763.position, [-23.56, -46.63]);
+    assert.equal(widget.historicoPosicoes.E49763.length, 2);
+}
+
+// O painel aberto ao clicar no avião mostra o callsign e a ausência dele.
+{
+    const { widget, flushTimers } = setup({ ...aircraft, Callsign: ' TAM3628 ' });
+    widget.render(); flushTimers();
+    widget.marcadoresAtivos.E49763.handlers.click();
+    assert(widget.infoPanel.innerHTML.includes('Callsign:</span> TAM3628'));
+    widget.update({ ...aircraft, Callsign: 826757697 });
+    assert.equal(widget.dadosDosVoos.E49763.callsign, 'ARG1');
+    assert(widget.infoPanel.innerHTML.includes('Callsign:</span> ARG1'));
+    for (const invalid of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 1]) {
+        widget.update({ ...aircraft, Callsign: invalid });
+        assert.equal(widget.dadosDosVoos.E49763.callsign, null);
+    }
+    // Mais de quatro caracteres, sem truncamento em 32 bits.
+    const packed = [...'TAM362'].reduce((value, char, index) => value + char.charCodeAt(0) * 256 ** index, 0);
+    widget.update({ ...aircraft, Callsign: packed });
+    assert.equal(widget.dadosDosVoos.E49763.callsign, 'TAM362');
+    widget.update({ ...aircraft, Callsign: '00123' });
+    assert.equal(widget.dadosDosVoos.E49763.callsign, '00123');
+    widget.update({ ...aircraft, Callsign: null });
+    assert(widget.infoPanel.innerHTML.includes('Callsign:</span> Não informado'));
+}
+
+// Callsign dividido em dois uint32, na ordem recebida na telemetria.
+{
+    const { widget, flushTimers } = setup({ values: {
+        ...aircraft, 'Callsign/1': 826757697, 'Callsign/2': 540160051
+    } });
+    widget.render(); flushTimers();
+    widget.marcadoresAtivos.E49763.handlers.click();
+    assert.equal(widget.dadosDosVoos.E49763.callsign, 'ARG1302');
+    assert(widget.infoPanel.innerHTML.includes('Callsign:</span> ARG1302'));
+    const pack = text => [...text].reduce((value, char, index) => value + char.charCodeAt(0) * 256 ** index, 0);
+    widget.update({ ...aircraft, 'Callsign/1': pack('ABCD'), 'Callsign/2': pack('1234') });
+    assert.equal(widget.dadosDosVoos.E49763.callsign, 'ABCD1234');
+    widget.update({ ...aircraft, 'Callsign/1': 826757697, 'Callsign/2': 0 });
+    assert.equal(widget.dadosDosVoos.E49763.callsign, 'ARG1');
+    for (const invalid of [undefined, null, -1, 1.5, 0x100000000, NaN]) {
+        widget.update({ ...aircraft, 'Callsign/1': 826757697, 'Callsign/2': invalid });
+        assert.equal(widget.dadosDosVoos.E49763.callsign, null);
+    }
 }
 
 // Movimento manual não é desfeito pela chegada do primeiro avião.

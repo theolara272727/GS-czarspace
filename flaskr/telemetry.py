@@ -59,10 +59,22 @@ def parse_serial_message(raw_message, modes, use_received_timestamp=False):
     if not isinstance(values, list):
         raise ValueError('O campo "values" deve ser uma lista.')
     normalized_code = _normalize_mode_code(mode_code)
-    mode = next((item for item in modes if item.get('code') == normalized_code), None)
+    mode = next((item for item in modes if normalized_code in [
+        item.get('code'), *item.get('codes', [])
+    ] and not item.get('schemaOnly')), None)
     if mode is None:
         raise ValueError(f'Não existe configuração para o modo {normalized_code}.')
-    data_types = mode.get('dataTypes', [])
+    schema = mode.get('dataTypesByCode', {}).get(normalized_code)
+    if isinstance(schema, dict):
+        schema_code = schema['modeCode']
+        schema_mode = next((item for item in modes if (
+            item.get('schemaOnly') and item.get('code') == schema_code
+        )), None)
+        if schema_mode is None:
+            raise ValueError(f'Não existe esquema de dados para o modo {schema_code}.')
+        data_types = schema_mode.get('dataTypes', [])
+    else:
+        data_types = schema if schema is not None else mode.get('dataTypes', [])
     if len(values) != len(data_types):
         raise ValueError(
             f'O modo {normalized_code} espera {len(data_types)} valores, mas recebeu {len(values)}.'
@@ -90,3 +102,4 @@ def parse_serial_message(raw_message, modes, use_received_timestamp=False):
         except (TypeError, ValueError):
             packet['deviceTimestamp'] = collected_at
     return packet
+

@@ -173,7 +173,7 @@ class BatteryWidget extends BaseWidget {
         const voltage = finiteValue(values[this.voltageKey]);
         const current = finiteValue(values[this.currentKey]);
         this.voltage.textContent = voltage === null ? '— V' : `${voltage.toFixed(2)} V`;
-        this.current.textContent = current === null ? '— A' : `${current > 0 ? '+' : ''}${current.toFixed(3)} A`;
+        this.current.textContent = current === null ? '— mA' : `${current > 0 ? '+' : ''}${current.toFixed(3)} mA`;
         this.status.textContent = voltage === null ? 'Sem dados'
             : current === null ? 'Corrente indisponível'
             : current === 0 ? 'Em repouso'
@@ -181,11 +181,11 @@ class BatteryWidget extends BaseWidget {
 
         const configured = this.hasVoltageRange();
         this.estimateLabel.textContent = !configured ? ''
-            : voltage === null ? 'Sem estimativa' : 'Estimativa linear por tensão';
+            : voltage === null ? 'Sem estimativa' : '';
         const percent = configured && voltage !== null
             ? Math.max(0, Math.min(100, (voltage - this.minVoltage) / (this.maxVoltage - this.minVoltage) * 100))
             : null;
-        this.percentage.textContent = percent === null ? '—%' : `~${Math.round(percent)}%`;
+        this.percentage.textContent = percent === null ? '—%' : `${Math.round(percent)}%`;
         this.fill.style.width = `${percent ?? 0}%`;
         this.gauge.dataset.level = percent === null ? 'unknown' : percent <= 20 ? 'low' : percent <= 50 ? 'medium' : 'high';
         if (percent === null) {

@@ -21,6 +21,44 @@ function codigoIcao(value, hexadecimal = false) {
     return number.toString(16).toUpperCase().padStart(6, '0');
 }
 
+function decodificarCallsign(value) {
+    if (typeof value === 'string') return value.trim() || null;
+    // A telemetria numérica carrega os bytes ASCII em little-endian.
+    // Não usamos operadores bitwise: eles truncariam valores acima de 32 bits.
+    if (!Number.isSafeInteger(value) || value <= 0) return null;
+    let text = '';
+    while (value > 0 && text.length < 8) {
+        const byte = value % 256;
+        if (byte === 0) break;
+        const char = String.fromCharCode(byte);
+        if (!/^[A-Z0-9 ]$/.test(char)) return null;
+        text += char;
+        value = Math.floor(value / 256);
+    }
+    return text.trim() || null;
+}
+
+function decodificarPartesCallsign(first, second) {
+    const parts = [numeroFinito(first), numeroFinito(second)];
+    if (parts.some(part => part === null || !Number.isInteger(part) || part < 0 || part > 0xFFFFFFFF)) {
+        return null;
+    }
+    // Dois uint32 little-endian: os primeiros quatro caracteres vêm na parte 1.
+    // Decodifica os oito bytes sem criar um número de 64 bits (perderia precisão).
+    let text = '';
+    for (let part of parts) {
+        for (let index = 0; index < 4; index++) {
+            const byte = part % 256;
+            if (byte === 0) return text.trim() || null;
+            const char = String.fromCharCode(byte);
+            if (!/^[A-Z0-9 ]$/.test(char)) return null;
+            text += char;
+            part = Math.floor(part / 256);
+        }
+    }
+    return text.trim() || null;
+}
+
 function escaparHtml(value) {
     return String(value ?? '—').replace(/[&<>"']/g, char => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -91,7 +129,7 @@ class MapWidget extends BaseWidget {
             this.renderTimer = null;
             if (!this.mapContainer.isConnected) return;
 
-            this.map = L.map(this.mapId).setView([-19.9167, -43.9345], 13);
+            this.map = L.map(this.mapId).setView([-34.6037, -58.3816], 13);
 
             L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
                 maxZoom: 19,
@@ -181,6 +219,7 @@ class MapWidget extends BaseWidget {
                 Flight: ${escaparHtml(dadosDoVoo.callsign || dadosDoVoo.id)}
             </div>
             <div><span style="color:#aaa;">Hex:</span> ${escaparHtml(dadosDoVoo.hex)}</div>
+            <div><span style="color:#aaa;">Callsign:</span> ${escaparHtml(dadosDoVoo.callsign || 'Não informado')}</div>
             <div><span style="color:#aaa;">Alt:</span> ${escaparHtml(dadosDoVoo.altitude)} ft</div>
             <div><span style="color:#aaa;">Speed:</span> ${escaparHtml(dadosDoVoo.speed)} kt</div>
             <div><span style="color:#aaa;">Track:</span> ${escaparHtml(dadosDoVoo.track)}°</div>
@@ -325,13 +364,18 @@ class MapWidget extends BaseWidget {
         const lat = numeroFinito(dados.Latitude ?? dados.lat);
         const lng = numeroFinito(dados.Longitude ?? dados.lng);
         if (lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+        // ADS-B pode enviar (0, 0) quando não há uma posição válida.
+        if (lat === 0 && lng === 0) return null;
         const hex = dados.ICAO != null ? codigoIcao(dados.ICAO) : codigoIcao(dados.hex, true);
         const id = dados.id != null ? String(dados.id).trim() : hex;
         if (!id) return null;
-        const callsign = dados.Callsign ?? dados.callsign;
+        const hasSplitCallsign = Object.hasOwn(dados, 'Callsign/1') || Object.hasOwn(dados, 'Callsign/2');
+        const callsign = hasSplitCallsign
+            ? decodificarPartesCallsign(dados['Callsign/1'], dados['Callsign/2'])
+            : decodificarCallsign(dados.Callsign ?? dados.callsign);
         return {
             id, hex, lat, lng,
-            callsign: typeof callsign === 'string' ? callsign.trim() : null,
+            callsign,
             altitude: numeroFinito(dados.Altitude ?? dados.altitude),
             speed: numeroFinito(dados.Velocidade ?? dados.speed),
             track: numeroFinito(dados.Track ?? dados.track),

@@ -164,27 +164,88 @@ def _validate_modes(modes):
 
     normalized = []
     used_codes = set()
+    primary_codes = set()
+    schema_mode_codes = set()
     for mode in modes:
         if not isinstance(mode, dict):
             raise ValueError('Cada modo deve ser um objeto.')
         item = dict(mode)
         raw_code = item.get('code', item.get('modeCode'))
         code = _normalize_mode_code(raw_code) if raw_code not in (None, '') else ''
-        if code:
-            if code in used_codes:
-                raise ValueError(f'O código {code} está repetido.')
-            used_codes.add(code)
+        schema_only = item.get('schemaOnly', False)
+        if not isinstance(schema_only, bool):
+            raise ValueError('O campo "schemaOnly" deve ser booleano.')
+        if not code and item.get('codes'):
+            raise ValueError('Defina o c\u00f3digo principal antes dos c\u00f3digos adicionais.')
+        raw_aliases = item.get('codes', [])
+        if not isinstance(raw_aliases, list):
+            raise ValueError(f'Os c\u00f3digos adicionais do modo {code} devem ser uma lista.')
+        aliases = [_normalize_mode_code(alias) for alias in raw_aliases]
+        if schema_only and aliases:
+            raise ValueError('Um modo de esquema n\u00e3o pode aceitar c\u00f3digos adicionais.')
+        accepted_codes = [] if schema_only else ([code] if code else []) + aliases
+        if len(set(accepted_codes)) != len(accepted_codes):
+            raise ValueError(f'O modo {code} repete um c\u00f3digo hexadecimal.')
+        for accepted_code in accepted_codes:
+            if accepted_code in used_codes:
+                raise ValueError(f'O c\u00f3digo {accepted_code} est\u00e1 repetido.')
+            used_codes.add(accepted_code)
+        if code and schema_only:
+            if code in schema_mode_codes or code in primary_codes:
+                raise ValueError(f'J\u00e1 existe uma defini\u00e7\u00e3o para o modo de esquema {code}.')
+            schema_mode_codes.add(code)
+        elif code:
+            primary_codes.add(code)
+
         data_types = item.get('dataTypes', [])
         if not isinstance(data_types, list) or not all(
             isinstance(value, str) and value.strip() for value in data_types
         ):
-            raise ValueError(f'Os tipos de dados do modo {code} são inválidos.')
+            raise ValueError(f'Os tipos de dados do modo {code} s\u00e3o inv\u00e1lidos.')
+        data_types = [value.strip() for value in data_types]
+        if len(set(data_types)) != len(data_types):
+            mode_label = code or item.get('name', 'sem codigo')
+            raise ValueError(f'O modo {mode_label} possui tipos repetidos.')
+
+        raw_schemas = item.get('dataTypesByCode', {})
+        if not isinstance(raw_schemas, dict):
+            raise ValueError(f'Os esquemas por c\u00f3digo do modo {code} s\u00e3o inv\u00e1lidos.')
+        schemas = {}
+        for raw_schema_code, fields in raw_schemas.items():
+            schema_code = _normalize_mode_code(raw_schema_code)
+            if schema_code not in aliases:
+                raise ValueError(f'O esquema {schema_code} deve corresponder a um c\u00f3digo adicional do modo {code}.')
+            if isinstance(fields, dict) and set(fields) == {'modeCode'}:
+                schemas[schema_code] = {'modeCode': _normalize_mode_code(fields['modeCode'])}
+                continue
+            if not isinstance(fields, list) or not all(
+                isinstance(value, str) and value.strip() for value in fields
+            ):
+                raise ValueError(f'Os tipos de dados do c\u00f3digo {schema_code} s\u00e3o inv\u00e1lidos.')
+            fields = [value.strip() for value in fields]
+            if len(set(fields)) != len(fields):
+                raise ValueError(f'O esquema {schema_code} possui tipos repetidos.')
+            schemas[schema_code] = fields
+
         item['code'] = code
+        item['codes'] = aliases
+        item['dataTypes'] = data_types
+        item['dataTypesByCode'] = schemas
+        item['schemaOnly'] = schema_only
         item.pop('modeCode', None)
-        item['dataTypes'] = [value.strip() for value in data_types]
-        if len(set(item['dataTypes'])) != len(item['dataTypes']):
-            raise ValueError(f'O modo {code or item.get("name", "sem código")} possui tipos repetidos.')
         normalized.append(item)
+
+    schema_codes = {
+        mode['code'] for mode in normalized if mode['schemaOnly'] and mode['code']
+    }
+    if schema_codes & primary_codes:
+        raise ValueError('Um modo de esquema n\u00e3o pode duplicar o c\u00f3digo principal de outro modo.')
+    for mode in normalized:
+        if mode['schemaOnly']:
+            continue
+        for schema in mode['dataTypesByCode'].values():
+            if isinstance(schema, dict) and schema['modeCode'] not in schema_codes:
+                raise ValueError(f'O modo de esquema {schema["modeCode"]} n\u00e3o existe.')
     return normalized
 
 def create_app(test_config=None):
@@ -234,7 +295,7 @@ def create_app(test_config=None):
 
     @app.route('/modes', methods=['GET'])
     def get_modes():
-        return jsonify({'modes': _load_modes(app)})
+        return jsonify({'modes': _validate_modes(_load_modes(app))})
 
     @app.route('/modes', methods=['POST'])
     def save_modes_route():
@@ -769,6 +830,20 @@ def _parse_iso_datetime(value, field_name):
     return parsed.astimezone(timezone.utc)
 
 
+def _accepted_mode_codes(mode_code):
+    if not mode_code:
+        return None
+    normalized_code = _normalize_mode_code(mode_code)
+    modes = _validate_modes(_load_modes(current_app))
+    for mode in modes:
+        if mode['schemaOnly']:
+            continue
+        accepted = [mode['code'], *mode['codes']]
+        if normalized_code in accepted:
+            return set(accepted)
+    return {normalized_code}
+
+
 def _historical_rows():
     for target, config_key in (('main', 'TELEMETRY_CSV'), ('uwb', 'UWB_TELEMETRY_CSV')):
         try:
@@ -782,6 +857,47 @@ def _historical_rows():
                 yield target, row
 
 
+def _evaluate_historical_maneuvers(samples, mode_code):
+    if mode_code and mode_code != uwb.MODO_CODIGO:
+        return []
+
+    processor = uwb.ProcessadorUwb()
+    next_evaluation = None
+    maneuvers = []
+    for sample in samples:
+        if (sample.get('modeCode') != uwb.MODO_CODIGO
+                or sample.get('serialSource', {}).get('target') != 'uwb'):
+            continue
+
+        timestamp = _parse_iso_datetime(sample['timestamp'], 'timestamp')
+        elapsed = timestamp.timestamp()
+        measurements = []
+        for key, (first, second) in uwb.PARES_WIDGET.items():
+            try:
+                distance = float(sample[key])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.isfinite(distance) and distance >= 0:
+                measurements.append((first, second, distance))
+        processor.processa_telemetria({'measurements': measurements, 'raw': ''}, t=elapsed)
+
+        if next_evaluation is None:
+            next_evaluation = elapsed + uwb.PERIODO_S
+        if elapsed < next_evaluation:
+            continue
+
+        result = processor.avaliar(agora=elapsed, calcular_estrategias=False)
+        result['timestamp'] = sample['timestamp']
+        result['fonte'] = {
+            'fonte': 'historico', 'conectado': False, 'porta': None,
+            'mensagem': 'Status recalculado do hist\u00f3rico; estrat\u00e9gias \u0394V n\u00e3o s\u00e3o simuladas no replay.',
+        }
+        maneuvers.append(result)
+        next_evaluation = elapsed + uwb.PERIODO_S
+
+    return maneuvers
+
+
 def query_timeframe(start_utc, end_utc, mode_code=None):
     start = _parse_iso_datetime(start_utc, 'start')
     end = _parse_iso_datetime(end_utc, 'end')
@@ -791,7 +907,7 @@ def query_timeframe(start_utc, end_utc, mode_code=None):
     start_iso = start.isoformat()
     end_iso = end.isoformat()
 
-    mode_code = _normalize_mode_code(mode_code) if mode_code else None
+    mode_codes = _accepted_mode_codes(mode_code)
     rows = []
     with telemetry_lock:
         for row_number, (target, row) in enumerate(_historical_rows()):
@@ -802,7 +918,7 @@ def query_timeframe(start_utc, end_utc, mode_code=None):
             except (KeyError, TypeError, ValueError):
                 continue
             row_mode_code = row.get('mode_code') or None
-            if start <= collected_at <= end and (not mode_code or row_mode_code == mode_code):
+            if start <= collected_at <= end and (mode_codes is None or row_mode_code in mode_codes):
                 rows.append((
                     collected_at,
                     row_number,
@@ -833,17 +949,18 @@ def query_timeframe(start_utc, end_utc, mode_code=None):
         'start': start_iso,
         'end': end_iso,
         'count': len(samples),
-        'samples': samples
+        'samples': samples,
+        'maneuvers': _evaluate_historical_maneuvers(samples, mode_code),
     }
 
 
 def query_telemetry_availability(mode_code=None):
-    mode_code = _normalize_mode_code(mode_code) if mode_code else None
+    mode_codes = _accepted_mode_codes(mode_code)
     timestamps = set()
     with telemetry_lock:
         for _, row in _historical_rows():
             timestamp = row.get('collection_timestamp') or row.get('timestamp')
-            if timestamp and (not mode_code or row.get('mode_code') == mode_code):
+            if timestamp and (mode_codes is None or row.get('mode_code') in mode_codes):
                 try:
                     _parse_iso_datetime(timestamp, 'timestamp')
                 except (TypeError, ValueError):
@@ -857,7 +974,7 @@ def query_telemetry_availability(mode_code=None):
         samples_by_day[day] = samples_by_day.get(day, 0) + 1
 
     return {
-        'modeCode': mode_code,
+        'modeCode': _normalize_mode_code(mode_code) if mode_code else None,
         'start': ordered_timestamps[0] if ordered_timestamps else None,
         'end': ordered_timestamps[-1] if ordered_timestamps else None,
         'days': [

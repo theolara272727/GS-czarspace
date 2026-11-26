@@ -12,6 +12,9 @@ import { createWidgetFromSpec as restoreWidgetFromSpec } from './widgets/WidgetR
 
 const socket = io();
 let current_data = {};
+// Últimos cinco pacotes por código, inclusive dos modos que não estão visíveis.
+const cachedDataByMode = new Map();
+const modeCacheLimit = 5;
 const widget_list = [];
 const selectedModeStorageKey = 'czarspace.selectedMode';
 let savedModes = [];
@@ -27,6 +30,10 @@ let latestManeuver = null;
 let latestUwbStatus = null;
 let latestUwbTelemetry = null;
 let simulationWidget = null;   // != null enquanto a simulação de manobra está aberta
+
+function modeAcceptsCode(mode, code) {
+    return mode?.code === code || mode?.codes?.includes(code) === true;
+}
 
 // Durante a simulação, os painéis marcados com freezesOnSimulation (Manobras e
 // Constelação 3D) ficam travados no estado do momento do clique em SIMULAR.
@@ -91,8 +98,8 @@ socket.on('disconnect', () => {
     updateDataRate();
 });
 
-socket.on('new_data', (data) => {
-    if (!data || typeof data.values !== 'object' || Array.isArray(data.values)) return;
+function receiveModeTelemetry(data) {
+    if (!data || !data.values || typeof data.values !== 'object' || Array.isArray(data.values)) return;
     receivedPacketTimes.push(Date.now());
     updateDataRate();
     const packetTime = document.getElementById('last-packet-time');
@@ -102,9 +109,7 @@ socket.on('new_data', (data) => {
             ? '--:--:--'
             : formatLocalTime(received);
     }
-    if (currentMode && currentMode.code !== data.modeCode) return;
-
-    current_data = {
+    const sample = {
         ...data.values,
         timestamp: data.timestamp,
         collectionTimestamp: data.timestamp,
@@ -112,11 +117,19 @@ socket.on('new_data', (data) => {
         modeCode: data.modeCode,
         serialSource: data.serialSource
     };
+    const samples = cachedDataByMode.get(data.modeCode) || [];
+    samples.push(sample);
+    if (samples.length > modeCacheLimit) samples.shift();
+    cachedDataByMode.set(data.modeCode, samples);
+    if (currentMode && !modeAcceptsCode(currentMode, data.modeCode)) return;
+    current_data = sample;
     
     if (viewMode === "live") {
         updateWidgets(current_data);
     }
-});
+}
+
+socket.on('new_data', receiveModeTelemetry);
 
 socket.on('serial_received', (data) => {
     for (const widget of widget_list) {
@@ -127,6 +140,10 @@ socket.on('serial_received', (data) => {
 });
 
 socket.on('serial_telemetry', (data) => {
+    if (data?.modeCode != null) {
+        receiveModeTelemetry(data);
+        return;
+    }
     for (const widget of widget_list) {
         if (typeof widget.receiveSerialTelemetry === 'function') {
             widget.receiveSerialTelemetry(data);
@@ -137,6 +154,7 @@ socket.on('serial_telemetry', (data) => {
 // Constelação UWB: decisão de manobras (independe do modo selecionado)
 socket.on('manobra', (payload) => {
     latestManeuver = payload;
+    if (viewMode !== 'live') return;
     for (const widget of widget_list) {
         if (isFrozen(widget)) continue;
         if (typeof widget.updateManeuver === 'function') widget.updateManeuver(payload);
@@ -219,7 +237,7 @@ socket.on('historical_data', (historicalData) => {
     }
 
     const speed = Number(document.getElementById('history-speed')?.value) || 1;
-    playHistoricalSamples(response.samples, speed);
+    playHistoricalSamples(response.samples, speed, response.maneuvers || []);
 });
 
 socket.on('historical_error', (error) => {
@@ -378,37 +396,50 @@ function stopHistoricalPlayback(message = '') {
     if (message) setHistoryStatus(message);
 }
 
-function playHistoricalSamples(samples, speed) {
+function playHistoricalSamples(samples, speed, maneuvers = []) {
     stopHistoricalPlayback();
     clearWidgetData();
 
+    const events = [
+        ...samples.map(payload => ({ timestamp: payload.timestamp, kind: 'sample', payload })),
+        ...maneuvers.map(payload => ({ timestamp: payload.timestamp, kind: 'maneuver', payload }))
+    ].sort((first, second) => {
+        const timeDifference = Date.parse(first.timestamp) - Date.parse(second.timestamp);
+        return timeDifference || (first.kind === 'maneuver' ? -1 : 1);
+    });
     const token = historicalPlaybackToken;
     const stopButton = document.getElementById('stop-history-btn');
     if (stopButton) stopButton.style.display = '';
 
-    const playSample = (index) => {
+    const playEvent = (index) => {
         if (token !== historicalPlaybackToken || viewMode !== 'historical') return;
 
-        updateWidgets(samples[index]);
-        setHistoryStatus(`Reproduzindo ${index + 1} de ${samples.length} (${speed}x)`);
+        const event = events[index];
+        if (event.kind === 'sample') updateWidgets(event.payload);
+        else {
+            for (const widget of widget_list) {
+                if (typeof widget.updateManeuver === 'function') widget.updateManeuver(event.payload);
+            }
+        }
+        setHistoryStatus(`Reproduzindo ${index + 1} de ${events.length} (${speed}x)`);
 
-        if (index >= samples.length - 1) {
+        if (index >= events.length - 1) {
             historicalTimer = null;
             if (stopButton) stopButton.style.display = 'none';
-            setHistoryStatus(`Reprodução concluída: ${samples.length} amostras.`);
+            setHistoryStatus(`Reprodu??o conclu?da: ${samples.length} amostras.`);
             return;
         }
 
-        const currentTime = Date.parse(samples[index].timestamp);
-        const nextTime = Date.parse(samples[index + 1].timestamp);
+        const currentTime = Date.parse(event.timestamp);
+        const nextTime = Date.parse(events[index + 1].timestamp);
         const elapsed = Number.isFinite(currentTime) && Number.isFinite(nextTime)
             ? Math.max(0, nextTime - currentTime)
             : 0;
 
-        historicalTimer = setTimeout(() => playSample(index + 1), elapsed / speed);
+        historicalTimer = setTimeout(() => playEvent(index + 1), elapsed / speed);
     };
 
-    playSample(0);
+    if (events.length) playEvent(0);
 }
 
 function registerWidget(widget) {
@@ -449,10 +480,10 @@ function clearWorkspace() {
     widget_list.length = 0;
 }
 
-function createWidgetFromSpec(spec) {
+function createWidgetFromSpec(spec, data = current_data) {
     return restoreWidgetFromSpec(spec, {
         containerId: 'workspace',
-        data: spec.type === 'constellation' ? (latestUwbTelemetry || {}) : current_data,
+        data: spec.type === 'constellation' ? (latestUwbTelemetry || {}) : data,
         sendCommand: sendSerialCommand
     });
 }
@@ -517,6 +548,13 @@ function loadMode(mode) {
     clearWorkspace();
     currentMode = mode;
     window.currentMode = mode;
+    // Mantém o suporte aos códigos adicionais já configurados nesta pasta.
+    const cachedSamples = [...new Set([mode.code, ...(mode.codes || [])])]
+        .flatMap(code => cachedDataByMode.get(code) || [])
+        .sort((first, second) =>
+            (Date.parse(first.receivedTimestamp || first.timestamp) || 0)
+            - (Date.parse(second.receivedTimestamp || second.timestamp) || 0));
+    current_data = cachedSamples.at(-1) || {};
     try {
         localStorage.setItem(selectedModeStorageKey, JSON.stringify({
             code: mode.code,
@@ -528,12 +566,17 @@ function loadMode(mode) {
     if (!Array.isArray(mode.widgets)) return;
 
     mode.widgets.filter(isValidWidgetSpec).forEach((widgetSpec) => {
-        const widget = registerWidget(createWidgetFromSpec(widgetSpec));
+        const widget = registerWidget(createWidgetFromSpec(widgetSpec,
+            viewMode === 'live' ? (cachedSamples[0] || current_data) : current_data));
         widget.render();
     });
 
     if (viewMode === 'live') {
-        updateWidgets(current_data);
+        if (cachedSamples.length) {
+            cachedSamples.forEach(sample => updateWidgets(sample));
+        } else {
+            updateWidgets(current_data);
+        }
     } else {
         stopHistoricalPlayback('Modo alterado. Selecione um intervalo para reproduzir.');
     }
@@ -545,7 +588,9 @@ function getCurrentModeSpec(name) {
     return {
         name,
         code: existingMode?.code || '',
+        codes: existingMode?.codes || [],
         dataTypes: existingMode && existingMode.dataTypes ? existingMode.dataTypes : [],
+        dataTypesByCode: existingMode?.dataTypesByCode || {},
         widgets: widget_list.filter((widget) => widget.element?.isConnected && !widget.ephemeral).map((widget) => {
             if (typeof widget.serialize === 'function') {
                 return widget.serialize();
@@ -564,24 +609,28 @@ function renderModesUI() {
     
     modesTab.innerHTML = '';
     settingsModeList.innerHTML = '';
+    const firstVisibleMode = savedModes.find(mode => !mode.schemaOnly);
 
-    savedModes.forEach((mode, modeIndex) => {
+    savedModes.forEach((mode) => {
         if (!mode.dataTypes) mode.dataTypes = [];
 
-        const modeButton = document.createElement('div');
-        modeButton.className = 'button';
-        modeButton.textContent = `${mode.code || '--'} · ${mode.name}`;
-        if (currentMode === mode || (!currentMode && modeIndex === 0)) {
-            modeButton.classList.add('active-mode');
+        if (!mode.schemaOnly) {
+            const modeButton = document.createElement('div');
+            modeButton.className = 'button';
+            const displayedCodes = [mode.code, ...(mode.codes || [])].filter(Boolean).join(' + ');
+            modeButton.textContent = `${displayedCodes || '--'} · ${mode.name}`;
+            if (currentMode === mode || (!currentMode && mode === firstVisibleMode)) {
+                modeButton.classList.add('active-mode');
+            }
+
+            modeButton.addEventListener('click', (event) => {
+                document.querySelectorAll('#modes-tab .button').forEach(btn => btn.classList.remove('active-mode'));
+                event.target.classList.add('active-mode');
+                loadMode(mode);
+                if (viewMode === 'historical') loadTelemetryAvailability();
+            });
+            modesTab.appendChild(modeButton);
         }
-        
-        modeButton.addEventListener('click', (event) => {
-            document.querySelectorAll('#modes-tab .button').forEach(btn => btn.classList.remove('active-mode'));
-            event.target.classList.add('active-mode');
-            loadMode(mode);
-            if (viewMode === 'historical') loadTelemetryAvailability();
-        });
-        modesTab.appendChild(modeButton);
 
         const card = document.createElement('div');
         card.className = 'mode-card';
@@ -633,6 +682,63 @@ function renderModesUI() {
         codeLabel.appendChild(codeInput);
         card.appendChild(codeLabel);
 
+        const aliasesLabel = document.createElement('label');
+        aliasesLabel.className = 'mode-code-label';
+        aliasesLabel.textContent = 'C\u00f3digos adicionais (separados por v\u00edrgula)';
+        const aliasesInput = document.createElement('input');
+        aliasesInput.className = 'mode-code-input';
+        aliasesInput.type = 'text';
+        aliasesInput.placeholder = '0xF4';
+        aliasesInput.value = (mode.codes || []).join(', ');
+        aliasesInput.addEventListener('change', async () => {
+            const previousCodes = [...(mode.codes || [])];
+            const previousSchemas = structuredClone(mode.dataTypesByCode || {});
+            mode.codes = aliasesInput.value.split(',').map(code => code.trim()).filter(Boolean);
+            mode.dataTypesByCode = Object.fromEntries(
+                Object.entries(previousSchemas).filter(([code]) =>
+                    mode.codes.some(alias => alias.toUpperCase() === code.toUpperCase())
+                )
+            );
+            if (!await saveModesToServer()) {
+                mode.codes = previousCodes;
+                mode.dataTypesByCode = previousSchemas;
+                aliasesInput.value = previousCodes.join(', ');
+                return;
+            }
+            renderModesUI();
+        });
+        aliasesLabel.appendChild(aliasesInput);
+        card.appendChild(aliasesLabel);
+
+        for (const code of mode.codes || []) {
+            const schemaLabel = document.createElement('label');
+            schemaLabel.className = 'mode-code-label';
+            const existingSchema = mode.dataTypesByCode?.[code];
+            if (!Array.isArray(existingSchema)) {
+                schemaLabel.textContent = `Esquema de ${code} herdado do modo ${existingSchema?.modeCode || '--'}`;
+                card.appendChild(schemaLabel);
+                continue;
+            }
+            schemaLabel.textContent = `Campos de ${code}, na ordem do pacote (separados por v\u00edrgula)`;
+            const schemaInput = document.createElement('input');
+            schemaInput.className = 'mode-code-input';
+            schemaInput.type = 'text';
+            schemaInput.value = existingSchema.join(', ');
+            schemaInput.addEventListener('change', async () => {
+                const previousSchemas = structuredClone(mode.dataTypesByCode || {});
+                const fields = schemaInput.value.split(',').map(field => field.trim()).filter(Boolean);
+                mode.dataTypesByCode = { ...previousSchemas, [code]: fields };
+                if (!await saveModesToServer()) {
+                    mode.dataTypesByCode = previousSchemas;
+                    schemaInput.value = (previousSchemas[code] || []).join(', ');
+                    return;
+                }
+                renderModesUI();
+            });
+            schemaLabel.appendChild(schemaInput);
+            card.appendChild(schemaLabel);
+        }
+
         const dataSection = document.createElement('div');
         dataSection.className = 'data-types-section';
 
@@ -662,7 +768,7 @@ function renderModesUI() {
             const dtItem = document.createElement('li');
             dtItem.className = 'data-type-item';
             dtItem.textContent = dataType;
-            dtItem.draggable = true; 
+            dtItem.draggable = true;
 
             dtItem.addEventListener('dragstart', (e) => {
                 draggedItemIndex = dtIndex;
@@ -856,7 +962,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
             const updatedMode = getCurrentModeSpec(currentMode.name);
             updatedMode.code = currentMode.code;
+            updatedMode.codes = [...(currentMode.codes || [])];
             updatedMode.dataTypes = [...(currentMode.dataTypes || [])];
+            updatedMode.dataTypesByCode = structuredClone(currentMode.dataTypesByCode || {});
             Object.assign(savedModes[modeIndex], structuredClone(updatedMode));
             currentMode = savedModes[modeIndex];
             window.currentMode = currentMode;
@@ -926,6 +1034,11 @@ const historyControls = document.getElementById('history-controls');
         document.getElementById('btn-live').classList.add('active-source');
         document.getElementById('btn-history').classList.remove('active-source');
         updateWidgets(current_data);
+        if (latestManeuver) {
+            for (const widget of widget_list) {
+                if (typeof widget.updateManeuver === 'function') widget.updateManeuver(latestManeuver);
+            }
+        }
     });
 
     document.getElementById('btn-history').addEventListener('click', () => {
@@ -995,9 +1108,10 @@ const historyControls = document.getElementById('history-controls');
     } catch {
         selectedMode = null;
     }
-    currentMode = savedModes.find(mode => selectedMode?.code && mode.code === selectedMode.code)
-        || savedModes.find(mode => mode.name === selectedMode?.name)
-        || savedModes[0]
+    currentMode = savedModes.find(mode => !mode.schemaOnly
+        && selectedMode?.code && modeAcceptsCode(mode, selectedMode.code))
+        || savedModes.find(mode => !mode.schemaOnly && mode.name === selectedMode?.name)
+        || savedModes.find(mode => !mode.schemaOnly)
         || null;
     renderModesUI();
     if (currentMode) loadMode(currentMode);

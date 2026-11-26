@@ -215,9 +215,50 @@ function testStreamRouting() {
     assert.equal(historicalUwbUpdates.length, 1);
     assert.equal(historicalUwbUpdates[0].dA1, 3);
     assert.equal(historicalUwbUpdates[0].serialSource.target, 'uwb');
+    const maneuverUpdates = [];
+    context.maneuverWidget = { updateManeuver: payload => maneuverUpdates.push(payload) };
+    vm.runInContext('widget_list.push(maneuverWidget);', context);
+    context.playHistoricalSamples([], 1, [{ timestamp: '2026-11-18T12:00:05Z', satelites: {} }]);
+    assert.equal(maneuverUpdates.length, 1);
+    assert.equal(maneuverUpdates[0].timestamp, '2026-11-18T12:00:05Z');
     context.sendSerialCommand('P', () => {}, 'uwb');
     assert.equal(sent[0].payload.target, 'uwb');
     assert.equal(sent[0].event, 'serial_command');
+}
+
+function testModeCacheWithRealTerminal() {
+    const context = makeContext();
+    const handlers = {};
+    for (const file of ['WidgetRegistry.js', 'BaseWidget.js', 'terminalWidget.js']) {
+        load(context, `flaskr/static/js/widgets/${file}`);
+    }
+    context.restoreWidgetFromSpec = context.createWidgetFromSpec;
+    context.io = () => ({ on: (event, callback) => { handlers[event] = callback; } });
+    load(context, 'flaskr/static/js/main.js');
+    const modeA = { code: '0x31', codes: ['0xF4'], widgets: [{ type: 'terminal', serialTarget: 'both' }] };
+    const modeB = { code: '0x32', widgets: [{ type: 'terminal', serialTarget: 'both' }] };
+    const lines = () => vm.runInContext('widget_list[0].output.children', context);
+    const send = (event, code, index) => handlers[event]({
+        modeCode: code, timestamp: `2026-11-25T12:00:0${index}Z`,
+        values: { Sequencia: index }, serialSource: { target: 'uwb', port: 'COM15' }
+    });
+    context.loadMode(modeA);
+    for (let index = 0; index < 7; index++) send('serial_telemetry', '0x31', index);
+    context.loadMode(modeB);
+    send('serial_telemetry', '0x31', 7);
+    send('new_data', '0x32', 0);
+    send('new_data', '0xF4', 8);
+    context.loadMode(modeA);
+    // Cinco pacotes do código principal e um do código adicional.
+    assert.equal(lines().length, 6);
+    assert(lines()[0].innerText.includes('Sequencia: 3.00'));
+    assert(lines()[4].innerText.includes('Sequencia: 7.00'));
+    assert(lines()[5].innerText.includes('Sequencia: 8.00'));
+    context.loadMode(modeB);
+    assert.equal(lines().length, 1);
+    assert(lines()[0].innerText.includes('Sequencia: 0.00'));
+    context.loadMode({ code: '0x33', widgets: [] });
+    assert.equal(vm.runInContext('Object.keys(current_data).length', context), 0);
 }
 
 function testConstellationAcceptsUwbPacket() {
@@ -353,7 +394,11 @@ function testRelayWidget() {
     widget.update(packet);
     assert(widget.summary.textContent.includes('ABC123'));
     assert(widget.summary.textContent.includes('sequência 42'));
-    assert(widget.timeline.children[0].textContent.includes('Nó 2 → Nó 3'));
+    assert(widget.timeline.children[0].textContent.includes('Nó G → Nó C'));
+    assert(widget.network.innerHTML.includes('>G</text>'));
+    assert(widget.network.innerHTML.includes('>C</text>'));
+    assert.equal(widget.events[0].from, 2);
+    assert.equal(widget.events[0].to, 3);
     assert(widget.network.innerHTML.includes('<svg'));
     widget.update(packet);
     assert.equal(widget.timeline.children.length, 1);
@@ -361,8 +406,9 @@ function testRelayWidget() {
         ...packet.values, De: 3, Para: 1, Visitados: 12
     } });
     assert.equal(widget.timeline.children.length, 2);
-    assert(widget.network.innerHTML.includes('Nó 2 → Nó 3'));
-    assert(widget.network.innerHTML.includes('Nó 3 → Nó 1'));
+    assert(widget.network.innerHTML.includes('Nó G → Nó C'));
+    assert(widget.network.innerHTML.includes('Nó C → Nó B'));
+    assert(widget.network.innerHTML.includes('>B</text>'));
     assert(widget.summary.textContent.includes('Visitados: 12'));
     widget.update({ ...packet, values: { ...packet.values, ICAO: 0xABC124 } });
     assert.equal(widget.timeline.children.length, 1);
@@ -374,6 +420,13 @@ function testRelayWidget() {
     widget.update({ ...packet, values: { ...packet.values, De: null } });
     widget.update({ ...packet, values: { ...packet.values, Para: '<script>' } });
     assert.equal(widget.timeline.children.length, 2);
+    widget.update({ ...packet, modeCode: '0xF4', timestamp: '2026-11-19T12:00:02Z', values: {
+        Origem: 0, Remetente: 3, Visitados: 14, ICAO: 0xABC123, Sequencia: 42
+    } });
+    assert.equal(widget.events[0].complete, true);
+    assert.equal(widget.events[0].from, 3);
+    assert.equal(widget.events[0].to, 'GS');
+    assert(widget.network.innerHTML.includes('>GS</text>'));
     const spec = widget.serialize();
     assert.equal(spec.type, 'relay');
     const restored = context.createWidgetFromSpec(spec, { containerId: 'workspace' });
@@ -381,7 +434,7 @@ function testRelayWidget() {
     widget.clearData();
     assert.equal(widget.summary.textContent, '');
     assert.equal(widget.timeline.children.length, 0);
-    assert.equal(widget.network.innerHTML, '');
+    assert(widget.network.innerHTML.includes('>GS</text>'));
     for (let sequence = 0; sequence < 205; sequence++) {
         widget.update({ ...packet, values: { ...packet.values, Sequencia: sequence } });
     }
@@ -398,11 +451,16 @@ function testRelayLiveAndReplay() {
     }
     load(context, 'flaskr/static/js/main.js');
     context.relay = new context.RelayWidget('Repasse M3', 'workspace');
-    vm.runInContext("widget_list.push(relay); currentMode = {code: '0x32'};", context);
+    vm.runInContext("widget_list.push(relay); currentMode = {code: '0x32', codes: ['0xF4']};", context);
     handlers.new_data({ modeCode: '0x32', timestamp: '2026-11-19T12:00:00Z', values: {
         De: 2, Para: 3, ICAO: 0xABC123, Sequencia: 42, Visitados: 4
     } });
-    assert(context.relay.summary.textContent.includes('Nó 2 → Nó 3'));
+    assert(context.relay.summary.textContent.includes('Nó G → Nó C'));
+    handlers.new_data({ modeCode: '0xF4', timestamp: '2026-11-19T12:00:01Z', values: {
+        Origem: 0, Remetente: 3, Visitados: 4, ICAO: 0xABC123, Sequencia: 42
+    } });
+    assert.equal(context.relay.events[0].complete, true);
+    assert.equal(context.relay.events[0].to, 'GS');
     vm.runInContext("viewMode = 'historical';", context);
     context.playHistoricalSamples([{
         modeCode: '0x32', timestamp: '2026-11-18T12:00:00Z',
@@ -420,6 +478,7 @@ function testRelayLiveAndReplay() {
     testTerminal();
     await testCommandPanel();
     testStreamRouting();
+    testModeCacheWithRealTerminal();
     testConstellationAcceptsUwbPacket();
     testPanelFeedbackGoesToTerminal();
     testTerminalReceiveFilter();

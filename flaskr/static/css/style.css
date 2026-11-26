@@ -532,7 +532,10 @@ body {
 .relay-edge path { fill: none; stroke-width: 2; }
 .relay-edge-active { fill: var(--signal); stroke: var(--signal); }
 .relay-edge-active path { stroke-width: 3; stroke-dasharray: 8 5; animation: relay-flow 1s linear infinite; }
+.relay-edge-init { opacity: 0.75; }
+.relay-edge-init path { stroke-dasharray: 4 4; }
 .relay-node circle { fill: #14212b; stroke: var(--line-bright); stroke-width: 2; }
+.relay-node-gs circle { fill: #183b35; stroke: var(--signal); stroke-width: 3; }
 .relay-node text { fill: var(--text); text-anchor: middle; font: 12px monospace; }
 .relay-node .relay-node-label { fill: var(--muted); font-size: 11px; }
 .relay-node-active circle { stroke: var(--signal); }

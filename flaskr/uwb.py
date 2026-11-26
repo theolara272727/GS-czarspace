@@ -34,7 +34,7 @@ SATELITES_MANOBRA = ("Beatriz", "Carolina")   # a Gabriella é a referência (n�
 
 # Escala bancada -> missão: km da missão por metro medido no UWB.
 # Com 1000, 1,50 m medido = 1500 km (a distância-alvo).
-ESCALA_DIST_KM_POR_M = 1000.0
+ESCALA_DIST_KM_POR_M = 1500.0
 OFFSET_DIST_M = 0.0          # correção de offset residual do UWB [m] (somado antes da escala)
 
 # Origem da altitude (o UWB mede distância, não altitude):
@@ -282,7 +282,7 @@ class ProcessadorUwb:
         return (h_km, d_km), info
 
     # ---------- avaliação ----------
-    def avaliar(self, agora=None, forcar=False):
+    def avaliar(self, agora=None, forcar=False, calcular_estrategias=True):
         """Equivalente ao avaliar() do gs_manobras, mas devolve um dict serializável."""
         agora = time.time() if agora is None else agora
         with self._lock_avaliacao:
@@ -302,6 +302,9 @@ class ProcessadorUwb:
 
                 if dec["status"] == "NOMINAL" and not forcar:
                     self.ultima_analise.pop(nome, None)
+                    info["estrategias"] = None
+                    continue
+                if not calcular_estrategias:
                     info["estrategias"] = None
                     continue
 

@@ -290,6 +290,10 @@ class ManeuverWidget extends BaseWidget {
 
     clearData() {
         super.clearData();
+        this.payload = null;
+        this.toolbar.querySelector('[data-role="clock"]').textContent = 'avalia??o --:--:--';
+        this.body.innerHTML = '<p class="mnv-empty">Aguardando avalia??o...</p>';
+        this.setMessage('');
     }
 }
 
